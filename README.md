@@ -34,6 +34,33 @@ python -m repo_ghost https://github.com/psf/requests --output WHY.md --top 10
 
 # Installed entry point does the same thing
 repo-ghost path/to/repo --top 15
+
+# Deep dive for a single file (functions, commits, dependents + line numbers)
+python -m repo_ghost . --explain src/repo_ghost/scorer.py
+```
+
+## What's New in v2
+
+- **Squashed History Fallback (`content_miner.py`)**: When a repo has `<= 3` commits (e.g. a squashed open-source release), `repo-ghost` infers WHY from module/class/function docstrings, top comments, and `README.md` mentions, marked `(Inferred from code, git history was squashed)`.
+- **Rebalanced Ghost Score**: Scales `many-dependents` (+15 / +30 / +40), `big-file` (+10 / +20), `complexity` (+15 for >20 definitions), `central-file` (+15), and `entry-point` (-20).
+- **Entry-Point & Dead-Code Detection**: Scripts (`scripts/`, `cli.py`, `main.py`, `run_*.py`, `if __name__ == "__main__"`) are no longer flagged as dead code. Unreferenced library modules are flagged `⚠️ POSSIBLE DEAD CODE`.
+- **Cleaner `WHY.md` & `--explain`**: Deduplicates shared commit messages, adds `WHAT IT ACTUALLY DOES (from code)` and `OWNER`, sorts `GHOST` files first, and adds `--explain <file>`.
+
+## AI Mode (Laptop, Ollama)
+
+1. Install Ollama from [ollama.com](https://ollama.com)
+2. Pull the 0.5B model: `ollama pull qwen2.5:0.5b`
+3. Start Ollama: `ollama serve` (or `ollama run qwen2.5:0.5b` in another terminal)
+4. Run Repo Ghost with `--ai`:
+   ```bash
+   python -m repo_ghost <repo> --ai --ai-top 10 --output WHY.md
+   ```
+
+If you don't have Ollama, just run without `--ai`, it works with templates.
+
+Hugging Face CPU alternative (requires `transformers`):
+```bash
+python -m repo_ghost <repo> --ai --ai-backend hf
 ```
 
 | Option | Default | Meaning |

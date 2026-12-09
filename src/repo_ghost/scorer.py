@@ -69,30 +69,73 @@ def calculate_ghost_score(file_info: Mapping[str, Any]) -> GhostScore:
     days = _number(file_info, "days_since_last_change")
     loc = _number(file_info, "lines_of_code")
     comment_ratio = _number(file_info, "comment_ratio")
-    authors = _number(file_info, "num_authors")
+    func_class_count = _number(file_info, "func_class_count") or _number(file_info, "num_definitions")
+    has_docstring = bool(file_info.get("has_docstring", file_info.get("has_module_docstring", False)))
+    is_entry_point = bool(file_info.get("is_entry_point", False))
+    is_central = bool(file_info.get("is_central", file_info.get("is_central_file", False)))
 
     score = 0
     tags: list[str] = []
-    if dependents >= 5:
-        score += 30
+
+    # Dependents - THE MOST IMPORTANT SIGNAL (linear up to 50)
+    score_dependents = min(50, int(dependents * 2))
+    score += score_dependents
+    if dependents >= 3:
         tags.append("many-dependents")
-    if commit_count >= 15:
+
+    if dependents >= 20 and loc > 200:
+        score += 5
+        tags.append("core-type-file")
+
+    # Central file
+    if is_central:
+        score += 15
+        tags.append("central-file")
+
+    # Size
+    if loc > 800:
         score += 20
-        tags.append("high-churn")
-    if loc > 0 and comment_ratio < 0.05:
-        score += 15
-        tags.append("no-docs")
-    if days > 180 and dependents >= 3:
-        score += 15
-        tags.append("old-but-used")
-    if authors >= 4:
-        score += 10
-        tags.append("many-authors")
-    if loc > 500:
+        tags.append("big-file")
+    elif loc > 300:
         score += 10
         tags.append("big-file")
 
-    score = max(0, min(100, score))
+    # Docs
+    if loc > 0:
+        if not has_docstring and comment_ratio < 0.05:
+            score += 20
+            tags.append("no-docs")
+        elif not has_docstring:
+            score += 10
+            tags.append("no-docs")
+
+    # Complexity
+    if func_class_count > 20:
+        score += 15
+        tags.append("complex")
+    elif func_class_count > 10:
+        score += 5
+        tags.append("complex")
+
+    # Churn
+    if commit_count >= 15:
+        score += 15
+        tags.append("high-churn")
+    elif commit_count >= 5:
+        score += 5
+        tags.append("high-churn")
+
+    # Old but used
+    if days > 180 and dependents >= 3:
+        score += 10
+        tags.append("old-but-used")
+
+    # Entry point discount - ONLY if dependents == 0
+    if is_entry_point and dependents == 0:
+        score = max(0, score - 20)
+        tags.append("entry-point")
+
+    score = min(100, score)
     return GhostScore(score=score, risk_level=risk_level_for(score), reason_tags=tuple(tags))
 
 

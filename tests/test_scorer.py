@@ -7,9 +7,9 @@ def test_high_dependents_and_high_churn_is_ghost() -> None:
     result = calculate_ghost_score(
         {
             "commit_count": 25,
-            "num_dependents": 8,
+            "num_dependents": 15,
             "days_since_last_change": 30,
-            "lines_of_code": 300,
+            "lines_of_code": 350,
             "comment_ratio": 0.01,
             "num_authors": 5,
         }
@@ -20,12 +20,47 @@ def test_high_dependents_and_high_churn_is_ghost() -> None:
     assert "high-churn" in result.reason_tags
 
 
-def test_dependents_and_churn_alone_score_50() -> None:
+def test_dependents_and_churn_alone_score_27() -> None:
     result = calculate_ghost_score(
-        {"commit_count": 20, "num_dependents": 6, "lines_of_code": 100, "comment_ratio": 0.3}
+        {"commit_count": 20, "num_dependents": 6, "lines_of_code": 100, "comment_ratio": 0.3, "has_docstring": True}
     )
-    assert result.score == 50
-    assert result.risk_level == "RISKY"
+    assert result.score == 27
+    assert result.risk_level == "SAFE"
+
+
+def test_models_like_file_scores_ghost() -> None:
+    result = calculate_ghost_score(
+        {
+            "num_dependents": 24,
+            "lines_of_code": 900,
+            "comment_ratio": 0.0,
+            "has_docstring": False,
+            "func_class_count": 25,
+            "is_central": True,
+        }
+    )
+    assert result.score >= 85
+    assert result.risk_level == "GHOST"
+
+
+def test_small_entry_point_scores_under_20() -> None:
+    result = calculate_ghost_score(
+        {
+            "num_dependents": 0,
+            "lines_of_code": 50,
+            "comment_ratio": 0.0,
+            "has_docstring": False,
+            "is_entry_point": True,
+        }
+    )
+    assert result.score < 20
+    assert result.risk_level == "SAFE"
+
+
+def test_linear_dependents_24_scores_higher_than_20() -> None:
+    s24 = calculate_ghost_score({"num_dependents": 24, "lines_of_code": 100, "has_docstring": True}).score
+    s20 = calculate_ghost_score({"num_dependents": 20, "lines_of_code": 100, "has_docstring": True}).score
+    assert s24 > s20
 
 
 def test_empty_file_scores_low() -> None:

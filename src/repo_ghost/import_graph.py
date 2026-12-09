@@ -28,7 +28,10 @@ class GraphNode(TypedDict):
 
     imports: list[str]
     imported_by: list[str]
+    imported_by_lines: dict[str, list[int]]
     is_test: bool
+    is_entry_point: bool
+    is_dead_code: bool
 
 
 def should_skip_dir(name: str) -> bool:
@@ -135,9 +138,74 @@ def _resolve_from(resolver: _Resolver, roots: list[PurePosixPath], module: str, 
     return set()
 
 
-def _imports_for(tree: ast.Module, rel_file: str, resolver: _Resolver) -> set[str]:
-    """Return local files imported by ``rel_file``."""
-    targets: set[str] = set()
+_CLI_LIBS = frozenset({"argparse", "click", "fire"})
+
+
+def _has_main_guard(tree: ast.Module) -> bool:
+    """Return True if ``tree`` contains ``if __name__ == '__main__':``."""
+    for node in ast.walk(tree):
+        if isinstance(node, ast.If) and isinstance(node.test, ast.Compare):
+            left = node.test.left
+            if (
+                isinstance(left, ast.Name)
+                and left.id == "__name__"
+                and len(node.test.ops) == 1
+                and isinstance(node.test.ops[0], ast.Eq)
+                and len(node.test.comparators) == 1
+                and isinstance(node.test.comparators[0], ast.Constant)
+                and node.test.comparators[0].value == "__main__"
+            ):
+                return True
+    return False
+
+
+def _imports_cli_lib(tree: ast.Module) -> bool:
+    """Return True if ``tree`` imports ``argparse``, ``click``, or ``fire``."""
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name.split(".")[0] in _CLI_LIBS:
+                    return True
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            if node.module.split(".")[0] in _CLI_LIBS:
+                return True
+    return False
+
+
+def is_entry_point_file(rel_path: str, tree: ast.Module | None = None) -> bool:
+    """Return True if ``rel_path`` is an entry point (script, CLI, or ``__main__``)."""
+    path = PurePosixPath(rel_path)
+    if rel_path.startswith("scripts/"):
+        return True
+    name = path.name
+    if name in {"cli.py", "main.py", "__main__.py"} or name.startswith("run_"):
+        return True
+    if tree is not None and (_has_main_guard(tree) or _imports_cli_lib(tree)):
+        return True
+    return False
+
+
+def _dynamic_import_targets(trees: dict[str, ast.Module]) -> set[str]:
+    """Find string literals passed to ``importlib.import_module`` or ``__import__``."""
+    mentioned: set[str] = set()
+    for tree in trees.values():
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and node.args:
+                func_name = ""
+                if isinstance(node.func, ast.Name):
+                    func_name = node.func.id
+                elif isinstance(node.func, ast.Attribute):
+                    func_name = node.func.attr
+                if func_name in {"import_module", "__import__"}:
+                    first = node.args[0]
+                    if isinstance(first, ast.Constant) and isinstance(first.value, str):
+                        mentioned.add(first.value)
+    return mentioned
+
+
+def _imports_for_with_lines(tree: ast.Module, rel_file: str, resolver: _Resolver) -> dict[str, list[int]]:
+    """Return local files imported by ``rel_file`` mapped to import line numbers."""
+    targets: dict[str, set[int]] = {}
     file_dir = PurePosixPath(rel_file).parent
     roots = resolver.absolute_roots(rel_file)
 
@@ -146,8 +214,8 @@ def _imports_for(tree: ast.Module, rel_file: str, resolver: _Resolver) -> set[st
             for alias in node.names:
                 for root in roots:
                     hit = resolver.find_with_prefixes(root, alias.name)
-                    if hit:
-                        targets.add(hit)
+                    if hit and hit != rel_file:
+                        targets.setdefault(hit, set()).add(node.lineno)
                         break
         elif isinstance(node, ast.ImportFrom):
             names = [alias.name for alias in node.names if alias.name != "*"]
@@ -156,12 +224,19 @@ def _imports_for(tree: ast.Module, rel_file: str, resolver: _Resolver) -> set[st
                 base = file_dir
                 for _ in range(node.level - 1):
                     base = base.parent
-                targets |= _resolve_from(resolver, [base], module, names)
+                hits = _resolve_from(resolver, [base], module, names)
             else:
-                targets |= _resolve_from(resolver, roots, module, names)
+                hits = _resolve_from(resolver, roots, module, names)
+            for hit in hits:
+                if hit != rel_file:
+                    targets.setdefault(hit, set()).add(node.lineno)
 
-    targets.discard(rel_file)
-    return targets
+    return {k: sorted(v) for k, v in targets.items()}
+
+
+def _imports_for(tree: ast.Module, rel_file: str, resolver: _Resolver) -> set[str]:
+    """Return local files imported by ``rel_file``."""
+    return set(_imports_for_with_lines(tree, rel_file, resolver).keys())
 
 
 def build_import_graph_detailed(repo_path: str | Path) -> tuple[dict[str, GraphNode], list[str]]:
@@ -184,15 +259,36 @@ def build_import_graph_detailed(repo_path: str | Path) -> tuple[dict[str, GraphN
 
     resolver = _Resolver(trees)
     graph: dict[str, GraphNode] = {
-        rel: GraphNode(imports=[], imported_by=[], is_test=is_test_file(rel)) for rel in trees
+        rel: GraphNode(
+            imports=[],
+            imported_by=[],
+            imported_by_lines={},
+            is_test=is_test_file(rel),
+            is_entry_point=is_entry_point_file(rel, trees[rel]),
+            is_dead_code=False,
+        )
+        for rel in trees
     }
     for rel, tree in trees.items():
-        targets = sorted(_imports_for(tree, rel, resolver))
+        targets_with_lines = _imports_for_with_lines(tree, rel, resolver)
+        targets = sorted(targets_with_lines)
         graph[rel]["imports"] = targets
-        for target in targets:
+        for target, lines in targets_with_lines.items():
             graph[target]["imported_by"].append(rel)
-    for node in graph.values():
+            graph[target]["imported_by_lines"][rel] = lines
+    dynamic_targets = _dynamic_import_targets(trees)
+    for rel, node in graph.items():
         node["imported_by"].sort()
+        stem = PurePosixPath(rel).stem
+        is_init = PurePosixPath(rel).name == "__init__.py"
+        is_dynamic = any(stem in target or rel in target for target in dynamic_targets)
+        node["is_dead_code"] = (
+            not node["is_entry_point"]
+            and not node["is_test"]
+            and len(node["imported_by"]) == 0
+            and not is_init
+            and not is_dynamic
+        )
     return graph, sorted(skipped)
 
 

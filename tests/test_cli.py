@@ -31,8 +31,8 @@ def test_runs_without_git_history(tmp_path: Path, capsys: pytest.CaptureFixture[
     text = out.read_text(encoding="utf-8")
     assert text.startswith("# Repo Ghost Report for proj")
     assert "| File | Score | Risk | Dependents | Last Change |" in text
-    assert "## b.py — GHOST SCORE:" in text
-    assert "- Imported by: a.py" in text
+    assert "## `b.py` — GHOST SCORE:" in text
+    assert "- Imported by: `a.py`" in text
     stdout = capsys.readouterr().out
     for step in ("Mining git history...", "Building import graph...", "Scoring...", "Writing"):
         assert step in stdout
